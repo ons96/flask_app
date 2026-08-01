@@ -62,6 +62,9 @@ GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 CHUTES_API_KEY = os.getenv("CHUTES_API_KEY")
 SERPAPI_API_KEY = os.getenv("SERPAPI_API_KEY")
 BRAVE_API_KEY = os.getenv("BRAVE_API_KEY")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
+TOGETHER_API_KEY = os.getenv("TOGETHER_API_KEY")
+DEEPINFRA_API_KEY = os.getenv("DEEPINFRA_API_KEY")
 
 print(f"--- API Keys Status ---")
 print(f"GOOGLE_API_KEY: {'Loaded' if GOOGLE_API_KEY else 'Missing'}")
@@ -70,6 +73,9 @@ print(f"GROQ_API_KEY: {'Loaded' if GROQ_API_KEY else 'Missing'}")
 print(f"CHUTES_API_KEY: {'Loaded' if CHUTES_API_KEY else 'Missing'}")
 print(f"SERPAPI_API_KEY: {'Loaded' if SERPAPI_API_KEY else 'Missing'}")
 print(f"BRAVE_API_KEY: {'Loaded' if BRAVE_API_KEY else 'Missing'}")
+print(f"OPENROUTER_API_KEY: {'Loaded' if OPENROUTER_API_KEY else 'Missing'}")
+print(f"TOGETHER_API_KEY: {'Loaded' if TOGETHER_API_KEY else 'Missing'}")
+print(f"DEEPINFRA_API_KEY: {'Loaded' if DEEPINFRA_API_KEY else 'Missing'}")
 
 # Model name mappings to handle duplicates and standardize display names
 MODEL_DISPLAY_NAME_MAP = {
@@ -138,6 +144,9 @@ MODEL_DISPLAY_NAME_MAP = {
     # Keep different parameter sizes separate
     "qwen/qwen3-32b": "Qwen 3 32B",
     "qwen/qwen3-235b-a22b": "Qwen 3 235B A22B",
+    "qwen-3-235b": "Qwen 3 235B A22B",
+    "Qwen 3 235B (Reasoning)": "Qwen 3 235B A22B",
+    "Qwen 3 235B": "Qwen 3 235B A22B",
     "Qwen 3 32B": "Qwen 3 32B", 
     "Qwen 3 235B A22B": "Qwen 3 235B A22B"
 }
@@ -151,6 +160,8 @@ PROVIDER_PERFORMANCE_URL = "https://artificialanalysis.ai/leaderboards/providers
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 PERFORMANCE_CSV_PATH = os.path.join(APP_DIR, "provider_performance.csv")
 LLM_LEADERBOARD_PATH = os.path.join("Coding Projects", "LLM-Performance-Leaderboard", "llm_leaderboard_20250521_013630.csv")
+# Persisted provider model lists
+CEREBRAS_MODELS_JSON_PATH = os.path.join(APP_DIR, "cerebras_models.json")
 
 print(f"--- Performance CSV path: {PERFORMANCE_CSV_PATH} ---")
 
@@ -228,10 +239,10 @@ PROVIDER_MODEL_MAP = {
         "chutes": "anthropic/claude-3-haiku-20240307"
     },
     "Qwen 3 32B": {
-        "cerebras": "SKIP_PROVIDER",  # Cerebras only has reasoning version
+        "cerebras": "SKIP_PROVIDER",
         "groq": "qwen/qwen3-32b-instruct",
         "google": "SKIP_PROVIDER",
-        "chutes": "Qwen/Qwen3-32B"  # Chutes has non-reasoning version
+        "chutes": "Qwen/Qwen3-32B"
     },
     "Qwen 3 32B (Reasoning)": {
         "cerebras": "qwen-3-32b",
@@ -240,16 +251,22 @@ PROVIDER_MODEL_MAP = {
         "chutes": "SKIP_PROVIDER"
     },
     "Qwen 3 235B A22B": {
-        "cerebras": "SKIP_PROVIDER",
+        "cerebras": "AUTO_DISCOVER",
         "groq": "SKIP_PROVIDER",
         "google": "SKIP_PROVIDER",
-        "chutes": "SKIP_PROVIDER"
+        "chutes": "SKIP_PROVIDER",
+        "openrouter": "qwen/qwen3-235b-a22b",
+        "together": "AUTO_DISCOVER",
+        "deepinfra": "AUTO_DISCOVER"
     },
     "Qwen 3 72B": {
         "cerebras": "SKIP_PROVIDER",
         "groq": "SKIP_PROVIDER",
         "google": "SKIP_PROVIDER",
         "chutes": "SKIP_PROVIDER"
+    },
+    "Qwen-3-Coder-480B": {
+        "cerebras": "Qwen-3-Coder-480B"
     }
 }
 
@@ -260,6 +277,10 @@ CACHED_PROVIDER_CLASS_MAP = {}
 PROVIDER_PERFORMANCE_CACHE = []
 CHUTES_MODELS_CACHE = []
 GROQ_MODELS_CACHE = []
+CEREBRAS_MODELS_CACHE = []
+OPENROUTER_MODELS_CACHE = []
+TOGETHER_MODELS_CACHE = []
+DEEPINFRA_MODELS_CACHE = []
 
 def build_smart_context_messages(chat_history, current_message, model_name):
     # Smart context management for chat history
@@ -588,27 +609,44 @@ def parse_model_name(model_name):
         family = normalized.split('-')[0].split(' ')[0]
     
     # Extract variant name (scout, maverick, haiku, etc.)
-    variant_patterns = [
-        r'(reasoning)',  # Add reasoning pattern first for priority
+    # For Gemini models, we need to handle both base variant (flash/pro) and reasoning modifier
+    variant = None
+    base_variant = None
+    is_reasoning = False
+    
+    # Check for reasoning first
+    if re.search(r'reasoning', normalized):
+        is_reasoning = True
+    
+    # Check for base variants (flash, pro, etc.)
+    base_variant_patterns = [
+        r'(flash)',
+        r'(pro)',
+        r'(lite)',
         r'(scout)',
         r'(maverick)',
         r'(haiku)',
         r'(sonnet)',
         r'(opus)',
-        r'(flash)',
-        r'(pro)',
-        r'(lite)',
         r'(instruct)',
         r'(instant)',
         r'(r\d+)'  # For models like deepseek-r1
     ]
     
-    variant = None
-    for pattern in variant_patterns:
+    for pattern in base_variant_patterns:
         match = re.search(pattern, normalized)
         if match:
-            variant = match.group(1)
+            base_variant = match.group(1)
             break
+    
+    # Set the variant based on what we found
+    if is_reasoning and base_variant:
+        # For reasoning models, we'll handle this in canonical name generation
+        variant = base_variant
+    elif is_reasoning:
+        variant = 'reasoning'
+    elif base_variant:
+        variant = base_variant
             
     # Special handling for model names that contain specific keywords
     if 'llama-4-maverick' in normalized or 'llama 4 maverick' in normalized:
@@ -635,7 +673,8 @@ def parse_model_name(model_name):
         'family': family,
         'version': version,
         'variant': variant,
-        'size_b': size_b
+        'size_b': size_b,
+        'is_reasoning': is_reasoning
     }
 
 def are_same_model(model_name1, model_name2):
@@ -701,12 +740,7 @@ def get_canonical_model_name(model_name):
     
     if components['variant']:
         variant = components['variant'].capitalize()
-        # Special formatting for reasoning variant
-        if variant.lower() == 'reasoning':
-            # We'll add this at the end in parentheses
-            pass
-        else:
-            parts.append(variant)
+        parts.append(variant)
     
     if components['size_b'] > 0:
         # Check if size_b is a float before calling is_integer()
@@ -715,9 +749,10 @@ def get_canonical_model_name(model_name):
         else:
             parts.append(f"{components['size_b']}B")
     
-    # Add reasoning variant at the end in parentheses
     base_name = " ".join(parts)
-    if components['variant'] and components['variant'].lower() == 'reasoning':
+    
+    # Add reasoning suffix if this is a reasoning model
+    if components.get('is_reasoning', False):
         return f"{base_name} (Reasoning)"
     
     return base_name
@@ -745,6 +780,28 @@ def parse_context_window(context_str):
         except ValueError:
             return 0
 
+def is_google_ai_studio_provider(provider_name):
+    """Check if a provider is Google AI Studio (not Vertex AI)."""
+    if not provider_name:
+        return False
+    
+    provider_lower = provider_name.lower()
+    
+    # Must contain both "google" and "ai studio" (in any form)
+    has_google = 'google' in provider_lower
+    has_ai_studio = 'ai studio' in provider_lower or 'ai_studio' in provider_lower
+    has_vertex = 'vertex' in provider_lower
+    
+    # Return True only if it has Google and AI Studio, but not Vertex
+    return has_google and has_ai_studio and not has_vertex
+
+def is_gemini_model(model_name):
+    """Check if a model is a Gemini model."""
+    if not model_name:
+        return False
+    
+    return 'gemini' in model_name.lower()
+
 def has_free_api_provider(model_name, provider_name):
     """Determine if a model has a free API provider."""
     if not model_name or not provider_name:
@@ -752,12 +809,19 @@ def has_free_api_provider(model_name, provider_name):
     
     # Known free providers (case-insensitive)
     free_providers = {
-        'cerebras', 'groq', 'google ai studio', 'chutes', 'openrouter', 
+        'cerebras', 'groq', 'chutes', 'openrouter', 
         'sambanova', 'deepinfra', 'together', 'cohere', 'github models',
         'cloudflare workers ai', 'nvidia nim', 'mistral', 'huggingface'
     }
     
     provider_lower = provider_name.lower().strip()
+    
+    # Special handling for Google AI Studio (various formats)
+    if is_google_ai_studio_provider(provider_name):
+        # Gemini 2.5 Pro is not available in Google AI Studio free tier
+        if model_name and 'gemini 2.5 pro' in model_name.lower():
+            return False
+        return True
     
     # Check if provider is in our free list
     for free_provider in free_providers:
@@ -1050,9 +1114,11 @@ def load_performance_from_csv(csv_path=PERFORMANCE_CSV_PATH):
 def get_available_models_with_provider_counts():
     """
     Returns sorted models with the specific ordering logic requested:
-    1. Start with fastest free model
-    2. Add next fastest models that have higher intelligence OR same intelligence with larger context
-    3. Add all remaining free models at the bottom
+    1. Priority section: Start with fastest free model, add next fastest models that have higher intelligence OR same intelligence with larger context
+    2. Gemini section: Apply same logic but only to Google AI Studio Gemini models (providers containing 'Google' and 'AI Studio' but not 'Vertex')
+    3. Remaining models: Add all remaining free models at the bottom, sorted by response time
+    
+    For Gemini models in the Gemini section, only Google AI Studio providers are included in the provider list.
     """
     global PROVIDER_PERFORMANCE_CACHE
     import re
@@ -1084,11 +1150,14 @@ def get_available_models_with_provider_counts():
             'response_time_s': response_time_s,
             'context_window_size': context_window_size,
             'is_free': is_free,
-            'provider_priority': provider_priority
+            'provider_priority': provider_priority,
+            'is_google_ai_studio': is_google_ai_studio_provider(provider_name),
+            'is_gemini': is_gemini_model(model_name)
         })
 
     # Aggregate models using our intelligent model name parser
     model_aggregation = {}
+    
     for entry in perf_entries:
         if not entry['is_free']:
             continue
@@ -1119,13 +1188,21 @@ def get_available_models_with_provider_counts():
                 'context_window_size': entry['context_window_size'],
                 'best_model_name': model_name,
                 'best_provider_priority': entry['provider_priority'],
-                'original_model_names': {model_name}  # Track all original names
+                'original_model_names': {model_name},  # Track all original names
+                'has_google_ai_studio': entry['is_google_ai_studio'],
+                'is_gemini': entry['is_gemini']
             }
         else:
             # Update with better metrics, prioritizing better providers
             existing = model_aggregation[model_key]
             existing['providers'].add(provider_name)
             existing['original_model_names'].add(model_name)
+            
+            # Update Google AI Studio and Gemini flags
+            if entry['is_google_ai_studio']:
+                existing['has_google_ai_studio'] = True
+            if entry['is_gemini']:
+                existing['is_gemini'] = True
 
             # Prefer entries with better performance first, then provider priority as tiebreaker
             is_better = (
@@ -1160,7 +1237,7 @@ def get_available_models_with_provider_counts():
     
     print(f"--- Processing {len(valid_models)} valid free models for ordering ---")
     
-    # STEP 1: Start with the fastest model (lowest response_time_s)
+    # STEP 1: Priority section - Start with the fastest model (lowest response_time_s)
     priority_models = []
     remaining_models = valid_models.copy()
     
@@ -1175,7 +1252,7 @@ def get_available_models_with_provider_counts():
               f"(speed: {fastest_model['response_time_s']}s, intelligence: {current_intelligence}, "
               f"context: {current_context}) ---")
         
-        # STEP 2: Iterate through remaining models by speed, adding those that qualify
+        # Iterate through remaining models by speed, adding those that qualify
         models_to_remove = []
         
         for model in remaining_models:
@@ -1202,26 +1279,88 @@ def get_available_models_with_provider_counts():
         for model in models_to_remove:
             remaining_models.remove(model)
     
+    # STEP 2: Gemini section - Apply same logic to Google AI Studio Gemini models
+    # Exclude Gemini 1.5 models (they go to remaining models section)
+    gemini_models = []
+    gemini_candidates = [m for m in remaining_models if m.get('is_gemini', False) and m.get('has_google_ai_studio', False) and not m['display_name'].startswith('Gemini 1.5')]
+    
+    if gemini_candidates:
+        # Sort Gemini candidates by response time
+        gemini_candidates.sort(key=lambda x: x['response_time_s'])
+        
+        # Start with fastest Gemini model
+        fastest_gemini = gemini_candidates.pop(0)
+        gemini_models.append(fastest_gemini)
+        remaining_models.remove(fastest_gemini)
+        
+        current_gemini_intelligence = fastest_gemini['intelligence_index']
+        current_gemini_context = fastest_gemini['context_window_size']
+        
+        print(f"--- Starting Gemini section with: {fastest_gemini['display_name']} "
+              f"(speed: {fastest_gemini['response_time_s']}s, intelligence: {current_gemini_intelligence}, "
+              f"context: {current_gemini_context}) ---")
+        
+        # Iterate through remaining Gemini candidates
+        gemini_models_to_remove = []
+        
+        for model in gemini_candidates:
+            # Check if this Gemini model qualifies
+            qualifies = (
+                model['intelligence_index'] > current_gemini_intelligence or
+                (model['intelligence_index'] == current_gemini_intelligence and 
+                 model['context_window_size'] > current_gemini_context)
+            )
+            
+            if qualifies:
+                gemini_models.append(model)
+                gemini_models_to_remove.append(model)
+                
+                # Update current thresholds
+                current_gemini_intelligence = model['intelligence_index']
+                current_gemini_context = model['context_window_size']
+                
+                print(f"--- Added to Gemini section: {model['display_name']} "
+                      f"(speed: {model['response_time_s']}s, intelligence: {current_gemini_intelligence}, "
+                      f"context: {current_gemini_context}) ---")
+        
+        # Remove selected Gemini models from remaining list
+        for model in gemini_models_to_remove:
+            remaining_models.remove(model)
+    
     # STEP 3: Add all remaining free models at the bottom, sorted by response time
     remaining_models.sort(key=lambda x: x['response_time_s'])
     
-    # Combine: priority models first, then remaining models
-    final_models = priority_models + remaining_models
+    # Combine: priority models first, then Gemini models, then remaining models
+    final_models = priority_models + gemini_models + remaining_models
     
     print(f"--- Final ordering: {len(priority_models)} priority models, "
-          f"{len(remaining_models)} remaining models ---")
+          f"{len(gemini_models)} Gemini models, {len(remaining_models)} remaining models ---")
     
     # Prepare output format
     sorted_models = []
     model_provider_info = {}
     for model in final_models:
         display_name = model['display_name']
-        provider_count = len(model['providers'])
+        
+        # For Gemini models in the Gemini section, only include Google AI Studio providers
+        if model in gemini_models and model.get('has_google_ai_studio', False):
+            # Filter providers to only include Google AI Studio ones
+            google_ai_studio_providers = [p for p in model['providers'] if is_google_ai_studio_provider(p)]
+            if google_ai_studio_providers:
+                provider_count = len(google_ai_studio_providers)
+                model_provider_info[display_name] = google_ai_studio_providers
+            else:
+                # Fallback to all providers if no Google AI Studio found
+                provider_count = len(model['providers'])
+                model_provider_info[display_name] = list(model['providers'])
+        else:
+            provider_count = len(model['providers'])
+            model_provider_info[display_name] = list(model['providers'])
+        
         intelligence_index = model['intelligence_index']
         response_time_s = model['response_time_s']
 
         sorted_models.append((display_name, provider_count, intelligence_index, response_time_s))
-        model_provider_info[display_name] = list(model['providers'])
 
     return sorted_models, model_provider_info, {}
 
@@ -1230,6 +1369,46 @@ def get_available_models_with_provider_counts():
 async def fetch_chutes_models():
     """Fetch available models from Chutes AI API."""
     global CHUTES_MODELS_CACHE
+
+async def fetch_cerebras_models():
+    """Fetch available models from Cerebras API and persist them to JSON."""
+    global CEREBRAS_MODELS_CACHE
+    if not CEREBRAS_API_KEY:
+        print("--- Warning: CEREBRAS_API_KEY not found. Skipping Cerebras model fetch. ---")
+        return []
+    try:
+        headers = {"Authorization": f"Bearer {CEREBRAS_API_KEY}", "Content-Type": "application/json"}
+        async with aiohttp.ClientSession() as session:
+            async with session.get("https://api.cerebras.ai/v1/models", headers=headers) as response:
+                if response.status == 200:
+                    data = await response.json()
+                    models = data.get('data', [])
+                    CEREBRAS_MODELS_CACHE = [m.get('id', '') for m in models if m.get('id')]
+                    print(f"--- Successfully fetched {len(CEREBRAS_MODELS_CACHE)} models from Cerebras ---")
+                    # Persist full JSON for mapping/reference
+                    try:
+                        with open(CEREBRAS_MODELS_JSON_PATH, 'w', encoding='utf-8') as f:
+                            json.dump(models, f, indent=2)
+                        print(f"--- Saved Cerebras models to {CEREBRAS_MODELS_JSON_PATH} ---")
+                    except Exception as w:
+                        print(f"--- Warning: Could not write {CEREBRAS_MODELS_JSON_PATH}: {w} ---")
+                    return CEREBRAS_MODELS_CACHE
+                else:
+                    print(f"--- Cerebras API error: {response.status} ---")
+                    return []
+    except Exception as e:
+        print(f"--- Error fetching Cerebras models: {e} ---")
+        # Attempt to load from existing JSON if available
+        try:
+            if os.path.exists(CEREBRAS_MODELS_JSON_PATH):
+                with open(CEREBRAS_MODELS_JSON_PATH, 'r', encoding='utf-8') as f:
+                    models = json.load(f)
+                    CEREBRAS_MODELS_CACHE = [m.get('id', '') for m in models if isinstance(m, dict) and m.get('id')]
+                    print(f"--- Loaded {len(CEREBRAS_MODELS_CACHE)} Cerebras models from cache ---")
+                    return CEREBRAS_MODELS_CACHE
+        except Exception as r:
+            print(f"--- Warning: Could not load cached Cerebras models: {r} ---")
+        return []
     
     if not CHUTES_API_KEY:
         print("--- Warning: CHUTES_API_KEY not found. Skipping Chutes model fetch. ---")
@@ -1284,6 +1463,157 @@ async def fetch_groq_models():
     except Exception as e:
         print(f"--- Error fetching Groq models: {e} ---")
         return []
+
+async def fetch_openrouter_models():
+    """Fetch available models from OpenRouter API."""
+    global OPENROUTER_MODELS_CACHE
+    if not OPENROUTER_API_KEY:
+        print("--- Warning: OPENROUTER_API_KEY not found. Skipping OpenRouter model fetch. ---")
+        return []
+    try:
+        headers = {"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"}
+        async with aiohttp.ClientSession() as session:
+            async with session.get("https://openrouter.ai/api/v1/models", headers=headers) as response:
+                if response.status == 200:
+                    data = await response.json()
+                    models = data.get('data', [])
+                    OPENROUTER_MODELS_CACHE = [m.get('id', '') for m in models if m.get('id')]
+                    print(f"--- Successfully fetched {len(OPENROUTER_MODELS_CACHE)} models from OpenRouter ---")
+                    return OPENROUTER_MODELS_CACHE
+                else:
+                    print(f"--- OpenRouter API error: {response.status} ---")
+                    return []
+    except Exception as e:
+        print(f"--- Error fetching OpenRouter models: {e} ---")
+        return []
+
+async def fetch_together_models():
+    """Fetch available models from Together API."""
+    global TOGETHER_MODELS_CACHE
+    if not TOGETHER_API_KEY:
+        print("--- Warning: TOGETHER_API_KEY not found. Skipping Together model fetch. ---")
+        return []
+    try:
+        headers = {"Authorization": f"Bearer {TOGETHER_API_KEY}", "Content-Type": "application/json"}
+        async with aiohttp.ClientSession() as session:
+            async with session.get("https://api.together.xyz/v1/models", headers=headers) as response:
+                if response.status == 200:
+                    data = await response.json()
+                    models = data.get('data', [])
+                    TOGETHER_MODELS_CACHE = [m.get('id', '') for m in models if m.get('id')]
+                    print(f"--- Successfully fetched {len(TOGETHER_MODELS_CACHE)} models from Together ---")
+                    return TOGETHER_MODELS_CACHE
+                else:
+                    print(f"--- Together API error: {response.status} ---")
+                    return []
+    except Exception as e:
+        print(f"--- Error fetching Together models: {e} ---")
+        return []
+
+async def fetch_deepinfra_models():
+    """Fetch available models from DeepInfra API (OpenAI-compatible)."""
+    global DEEPINFRA_MODELS_CACHE
+    if not DEEPINFRA_API_KEY:
+        print("--- Warning: DEEPINFRA_API_KEY not found. Skipping DeepInfra model fetch. ---")
+        return []
+    try:
+        headers = {"Authorization": f"Bearer {DEEPINFRA_API_KEY}", "Content-Type": "application/json"}
+        async with aiohttp.ClientSession() as session:
+            async with session.get("https://api.deepinfra.com/v1/openai/models", headers=headers) as response:
+                if response.status == 200:
+                    data = await response.json()
+                    models = data.get('data', [])
+                    DEEPINFRA_MODELS_CACHE = [m.get('id', '') for m in models if m.get('id')]
+                    print(f"--- Successfully fetched {len(DEEPINFRA_MODELS_CACHE)} models from DeepInfra ---")
+                    return DEEPINFRA_MODELS_CACHE
+                else:
+                    print(f"--- DeepInfra API error: {response.status} ---")
+                    return []
+    except Exception as e:
+        print(f"--- Error fetching DeepInfra models: {e} ---")
+        return []
+
+# --- Additional Direct Provider Calls ---
+
+def call_openrouter_api(model, messages):
+    """Call OpenRouter API (OpenAI-compatible) with message history."""
+    try:
+        if not OPENROUTER_API_KEY:
+            return None
+        url = "https://openrouter.ai/api/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+            "Content-Type": "application/json"
+        }
+        data = {
+            "model": model,
+            "messages": messages,
+            "max_tokens": get_max_tokens_for_model(model)
+        }
+        resp = requests.post(url, headers=headers, json=data, timeout=60)
+        if resp.status_code == 200:
+            jd = resp.json()
+            return jd.get("choices", [{}])[0].get("message", {}).get("content")
+        else:
+            print(f"--- OpenRouter API error {resp.status_code}: {resp.text[:200]} ---")
+            return None
+    except Exception as e:
+        print(f"--- OpenRouter API exception: {e} ---")
+        return None
+
+
+def call_together_api(model, messages):
+    """Call Together API (OpenAI-compatible) with message history."""
+    try:
+        if not TOGETHER_API_KEY:
+            return None
+        url = "https://api.together.xyz/v1/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {TOGETHER_API_KEY}",
+            "Content-Type": "application/json"
+        }
+        data = {
+            "model": model,
+            "messages": messages,
+            "max_tokens": get_max_tokens_for_model(model)
+        }
+        resp = requests.post(url, headers=headers, json=data, timeout=60)
+        if resp.status_code == 200:
+            jd = resp.json()
+            return jd.get("choices", [{}])[0].get("message", {}).get("content")
+        else:
+            print(f"--- Together API error {resp.status_code}: {resp.text[:200]} ---")
+            return None
+    except Exception as e:
+        print(f"--- Together API exception: {e} ---")
+        return None
+
+
+def call_deepinfra_api(model, messages):
+    """Call DeepInfra API (OpenAI-compatible) with message history."""
+    try:
+        if not DEEPINFRA_API_KEY:
+            return None
+        url = "https://api.deepinfra.com/v1/openai/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {DEEPINFRA_API_KEY}",
+            "Content-Type": "application/json"
+        }
+        data = {
+            "model": model,
+            "messages": messages,
+            "max_tokens": get_max_tokens_for_model(model)
+        }
+        resp = requests.post(url, headers=headers, json=data, timeout=60)
+        if resp.status_code == 200:
+            jd = resp.json()
+            return jd.get("choices", [{}])[0].get("message", {}).get("content")
+        else:
+            print(f"--- DeepInfra API error {resp.status_code}: {resp.text[:200]} ---")
+            return None
+    except Exception as e:
+        print(f"--- DeepInfra API exception: {e} ---")
+        return None
 
 # --- Web Search Function ---
 
@@ -1588,8 +1918,12 @@ else:
 # --- Fetch External Models ---
 print("--- [MODULE LOAD] Fetching external models... ---")
 try:
+    asyncio.run(fetch_cerebras_models())
     asyncio.run(fetch_chutes_models())
     asyncio.run(fetch_groq_models())
+    asyncio.run(fetch_openrouter_models())
+    asyncio.run(fetch_together_models())
+    asyncio.run(fetch_deepinfra_models())
 except Exception as e:
     print(f"--- [MODULE LOAD] Error fetching external models: {e} ---")
 
@@ -1911,7 +2245,7 @@ Please provide a comprehensive answer that incorporates both the current informa
                 
                 # Separate direct API providers from G4F providers
                 for provider in model_providers:
-                    if any(api_name in provider.lower() for api_name in ['cerebras', 'groq', 'google', 'chutes']):
+                    if any(api_name in provider.lower() for api_name in ['cerebras', 'groq', 'google', 'chutes', 'openrouter', 'together', 'deepinfra']):
                         direct_api_providers.append(provider)
                     else:
                         g4f_providers.append(provider)
@@ -1942,10 +2276,6 @@ Please provide a comprehensive answer that incorporates both the current informa
                             # Use the mapped ID if it exists, otherwise use the original selection
                             model_to_use_cerebras = cerebras_model if cerebras_model else current_model
                             
-                            # Ensure the model name is in the correct format for Cerebras
-                            if not model_to_use_cerebras.startswith("cerebras/") and not "/" in model_to_use_cerebras:
-                                model_to_use_cerebras = f"cerebras/{model_to_use_cerebras}"
-                                
                             print(f"--- Attempting Cerebras API for {display_name} using model: {model_to_use_cerebras} ---")
                             response_content = call_cerebras_api(model_to_use_cerebras, messages_for_api)
                             
@@ -2249,6 +2579,55 @@ Please provide a comprehensive answer that incorporates both the current informa
                         print(f"--- {error_msg} ---")
                         response_content = None
                 
+                # Try OpenRouter API
+                if OPENROUTER_API_KEY and not response_content:
+                    try:
+                        # Try exact model ID first
+                        mapped = find_provider_specific_model(current_model, "openrouter")
+                        model_to_try = mapped if mapped and mapped != "SKIP_PROVIDER" else current_model
+                        print(f"--- Attempting OpenRouter API using model: {model_to_try} ---")
+                        response_content = call_openrouter_api(model_to_try, messages_for_api)
+                        if response_content and response_content.strip():
+                            provider_used = "OpenRouter"
+                            print("--- Provider OpenRouter succeeded! ---")
+                        else:
+                            response_content = None
+                    except Exception as e:
+                        print(f"--- OpenRouter error: {e} ---")
+                        response_content = None
+
+                # Try Together API
+                if TOGETHER_API_KEY and not response_content:
+                    try:
+                        mapped = find_provider_specific_model(current_model, "together")
+                        model_to_try = mapped if mapped and mapped != "SKIP_PROVIDER" else current_model
+                        print(f"--- Attempting Together API using model: {model_to_try} ---")
+                        response_content = call_together_api(model_to_try, messages_for_api)
+                        if response_content and response_content.strip():
+                            provider_used = "Together"
+                            print("--- Provider Together succeeded! ---")
+                        else:
+                            response_content = None
+                    except Exception as e:
+                        print(f"--- Together error: {e} ---")
+                        response_content = None
+
+                # Try DeepInfra API
+                if DEEPINFRA_API_KEY and not response_content:
+                    try:
+                        mapped = find_provider_specific_model(current_model, "deepinfra")
+                        model_to_try = mapped if mapped and mapped != "SKIP_PROVIDER" else current_model
+                        print(f"--- Attempting DeepInfra API using model: {model_to_try} ---")
+                        response_content = call_deepinfra_api(model_to_try, messages_for_api)
+                        if response_content and response_content.strip():
+                            provider_used = "DeepInfra"
+                            print("--- Provider DeepInfra succeeded! ---")
+                        else:
+                            response_content = None
+                    except Exception as e:
+                        print(f"--- DeepInfra error: {e} ---")
+                        response_content = None
+
                 # Fallback to G4F only if no direct API worked
                 if not response_content:
                     try:
@@ -2646,31 +3025,28 @@ Please continue from where you left off and provide the complete answer."""
 <html>
 <head>
     <title>Enhanced LLM Chat Interface</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <style>
-        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 0; padding: 0 0 50px 0; background-color: #fff; min-height: 100vh; display: flex; flex-direction: column; }}
-        #top-controls {{ position: sticky; top: 0; padding: 8px; background-color: #f8f9fa; border-bottom: 1px solid #ccc; z-index: 100; }}
-        #message-container {{ flex: 1; overflow-y: auto; padding: 5px 10px; margin-bottom: 10px; min-height: 50vh; max-height: 60vh; padding-top: 15px; }}
+        body {{ font-family: Arial, sans-serif; margin: 0; padding: 0; background-color: #fff; font-size: 14px; }}
+        #top-controls {{ padding: 8px; background-color: #f8f9fa; border-bottom: 1px solid #ccc; }}
+        #message-container {{ overflow-y: auto; padding: 10px; margin-bottom: 10px; height: 300px; border: 1px solid #ddd; }}
         .message {{ margin-bottom: 15px; }}
-        .user-message {{ background-color: #f0f8ff; padding: 10px 12px; border-radius: 8px; border-left: 3px solid #007bff; }}
-        .assistant-message {{ background-color: #f9f9f9; padding: 10px 12px; border-radius: 8px; border-left: 3px solid #28a745; }}
-        #controls-container {{ position: sticky; bottom: 0; z-index: 90; background-color: #f8f9fa; border-top: 1px solid #ddd; }}
-        #model-selector {{ padding: 5px 10px; background-color: #f8f9fa; }}
-        #input-area {{ padding: 10px 10px 15px 10px; background-color: #f8f9fa; margin-bottom: 10px; }}
-        textarea {{ width: 100%; box-sizing: border-box; height: 60px; font-size: 1em; margin-bottom: 8px; padding: 10px; border: 1px solid #ccc; border-radius: 4px; resize: vertical; font-family: inherit; }}
-        select {{ width: 100%; padding: 6px; margin: 0; font-size: 0.95em; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box; position: relative; z-index: 100; }}
-        select option {{ background-color: white; padding: 8px; }}
-        input[type="submit"], button {{ padding: 12px; font-size: 1.1em; border: 1px solid #ccc; border-radius: 4px; cursor: pointer; min-height: 48px; }}
-        .button-row {{ display: flex; gap: 10px; margin-top: 5px; }}
-        .button-row input {{ flex-grow: 1; background-color: #007bff; color: white; border-color: #007bff; }}
+        .user-message {{ background-color: #f0f8ff; padding: 10px; border-left: 3px solid #007bff; }}
+        .assistant-message {{ background-color: #f9f9f9; padding: 10px; border-left: 3px solid #28a745; }}
+        #controls-container {{ background-color: #f8f9fa; border-top: 1px solid #ddd; }}
+        #model-selector {{ padding: 10px; background-color: #f8f9fa; }}
+        #input-area {{ padding: 10px; background-color: #f8f9fa; }}
+        textarea {{ width: 100%; box-sizing: border-box; height: 60px; font-size: 14px; margin-bottom: 8px; padding: 8px; border: 1px solid #ccc; font-family: Arial, sans-serif; }}
+        select {{ width: 100%; padding: 6px; font-size: 14px; border: 1px solid #ccc; box-sizing: border-box; }}
+        input[type="submit"], button {{ padding: 8px 12px; font-size: 14px; border: 1px solid #ccc; cursor: pointer; margin-right: 5px; }}
+        .button-row {{ margin-top: 8px; }}
+        .button-row input {{ background-color: #007bff; color: white; border-color: #007bff; }}
         .button-row input[name="regenerate"] {{ background-color: #fd7e14; border-color: #fd7e14; color: white; }}
-        .button-row input:hover {{ opacity: 0.9; }}
         label {{ vertical-align: middle; }}
         input[type="radio"] {{ vertical-align: middle; margin-right: 2px; }}
-        .nav-links {{ display: flex; justify-content: space-between; margin: 0; align-items: center; }}
-        .nav-links a, .nav-links button {{ text-decoration: none; transition: background-color 0.2s; padding: 6px 12px; height: 32px; line-height: 20px; }}
-        .nav-links a:hover, .nav-links button:hover {{ background-color: #d3d3d3; }}
-        .web-search-controls {{ margin: 0 0 5px 0; font-size: 0.85em; }}
+        .nav-links {{ margin-bottom: 10px; }}
+        .nav-links a, .nav-links button {{ text-decoration: none; padding: 6px 12px; background-color: #e7e7e7; border: 1px solid #ccc; color: #333; }}
+        .web-search-controls {{ margin-bottom: 8px; font-size: 13px; }}
     </style>
 </head>
 <body>
@@ -2700,28 +3076,34 @@ Please continue from where you left off and provide the complete answer."""
     </div>
     
     <script>
-        // Auto-resize textarea
-        const textarea = document.querySelector('textarea');
-        textarea.addEventListener('input', function() {{
-            this.style.height = 'auto';
-            this.style.height = Math.min(this.scrollHeight, 150) + 'px';
-        }});
-        
         // Scroll the message container to the bottom when the page loads
-        window.addEventListener('load', function() {{
-            const messageContainer = document.getElementById('message-container');
-            messageContainer.scrollTop = messageContainer.scrollHeight;
-            
-            // Add padding at the bottom on mobile to prevent controls from being hidden
-            if (window.innerHeight < 600) {{
-                document.body.style.paddingBottom = '30px';
+        function scrollToBottom() {{
+            var messageContainer = document.getElementById('message-container');
+            if (messageContainer) {{
+                messageContainer.scrollTop = messageContainer.scrollHeight;
             }}
-        }});
+        }}
         
         // Focus on the textarea when the page loads
-        window.addEventListener('load', function() {{
-            document.querySelector('textarea').focus();
-        }});
+        function focusTextarea() {{
+            var textarea = document.getElementsByTagName('textarea')[0];
+            if (textarea) {{
+                textarea.focus();
+            }}
+        }}
+        
+        // Simple onload handler for older browsers
+        if (window.addEventListener) {{
+            window.addEventListener('load', function() {{
+                scrollToBottom();
+                focusTextarea();
+            }});
+        }} else if (window.attachEvent) {{
+            window.attachEvent('onload', function() {{
+                scrollToBottom();
+                focusTextarea();
+            }});
+        }}
     </script>
 </body>
 </html>'''
@@ -2813,20 +3195,27 @@ def find_provider_specific_model(model_name, provider_name):
     if model_name in PROVIDER_MODEL_MAP and provider_name.lower() in PROVIDER_MODEL_MAP[model_name]:
         result = PROVIDER_MODEL_MAP[model_name][provider_name.lower()]
         print(f"--- Found exact model mapping for {model_name} on {provider_name}: {result} ---")
+        # Handle AUTO_DISCOVER sentinel by continuing to discovery instead of returning
+        if isinstance(result, str) and result.upper() == "AUTO_DISCOVER":
+            result = None
         # For Cerebras, ensure we return the correct model name format
-        if provider_name.lower() == "cerebras" and result and not result.startswith("SKIP"):
+        if result and provider_name.lower() == "cerebras" and not result.startswith("SKIP"):
             return result
-        return result
+        if result:
+            return result
     
     # Then check using the display name mapping
     display_name = MODEL_DISPLAY_NAME_MAP.get(model_name, model_name)
     if display_name in PROVIDER_MODEL_MAP and provider_name.lower() in PROVIDER_MODEL_MAP[display_name]:
         result = PROVIDER_MODEL_MAP[display_name][provider_name.lower()]
         print(f"--- Found display name mapping for {model_name} ({display_name}) on {provider_name}: {result} ---")
+        if isinstance(result, str) and result.upper() == "AUTO_DISCOVER":
+            result = None
         # For Cerebras, ensure we return the correct model name format
-        if provider_name.lower() == "cerebras" and result and not result.startswith("SKIP"):
+        if result and provider_name.lower() == "cerebras" and not result.startswith("SKIP"):
             return result
-        return result
+        if result:
+            return result
         
     # Also check if any key in PROVIDER_MODEL_MAP contains the model name as a substring
     for key in PROVIDER_MODEL_MAP:
@@ -2842,6 +3231,9 @@ def find_provider_specific_model(model_name, provider_name):
     # If not found in static mapping, try to find a matching model using our parser
     provider_models = []
     
+    # Parse the input model name to get its components
+    model_components = parse_model_name(model_name)
+
     # Get all models for this provider from the performance cache
     for entry in PROVIDER_PERFORMANCE_CACHE:
         entry_provider = entry.get('provider_name_scraped', '').strip().lower()
@@ -2853,9 +3245,20 @@ def find_provider_specific_model(model_name, provider_name):
         provider_models.extend(CHUTES_MODELS_CACHE)
     elif provider_name.lower() == 'groq':
         provider_models.extend(GROQ_MODELS_CACHE)
-    
-    # Parse the input model name to get its components
-    model_components = parse_model_name(model_name)
+    elif provider_name.lower() == 'cerebras':
+        provider_models.extend(CEREBRAS_MODELS_CACHE)
+    elif provider_name.lower() == 'openrouter':
+        provider_models.extend(OPENROUTER_MODELS_CACHE)
+    elif provider_name.lower() == 'together':
+        provider_models.extend(TOGETHER_MODELS_CACHE)
+    elif provider_name.lower() == 'deepinfra':
+        provider_models.extend(DEEPINFRA_MODELS_CACHE)
+    elif provider_name.lower() == 'openrouter':
+        provider_models.extend(OPENROUTER_MODELS_CACHE)
+    elif provider_name.lower() == 'together':
+        provider_models.extend(TOGETHER_MODELS_CACHE)
+    elif provider_name.lower() == 'deepinfra':
+        provider_models.extend(DEEPINFRA_MODELS_CACHE)
     
     # Find the best matching model
     best_match = None
@@ -2863,13 +3266,26 @@ def find_provider_specific_model(model_name, provider_name):
         if are_same_model(model_name, provider_model):
             best_match = provider_model
             break
+
+    # Extra-flexible matching for Qwen family: allow variant differences if family/version/size match
+    if not best_match:
+        requested = parse_model_name(model_name)
+        for provider_model in provider_models:
+            cand = parse_model_name(provider_model)
+            try:
+                if (requested.get('family') and cand.get('family') and requested['family'] == cand['family'] and
+                    requested.get('version') and cand.get('version') and requested['version'] == cand['version'] and
+                    requested.get('size_b') and cand.get('size_b') and abs(float(requested['size_b']) - float(cand['size_b'])) < 0.5):
+                    best_match = provider_model
+                    break
+            except Exception:
+                continue
     
     if best_match:
         print(f"--- Found matching model for {model_name} on {provider_name}: {best_match} ---")
-        # For Cerebras, if we found a Qwen 3 32B variant, always use the correct API name
-        if provider_name.lower() == "cerebras" and "qwen" in best_match.lower() and "32b" in best_match.lower():
-            print(f"--- Overriding Cerebras Qwen 3 32B model name to: qwen-3-32b ---")
-            return "qwen-3-32b"
+        # For Cerebras: return exact match, no override
+        if provider_name.lower() == "cerebras":
+            return best_match
         return best_match
     
     # If no exact match found, try to find a similar model based on family and size
@@ -2962,11 +3378,8 @@ def find_provider_specific_model(model_name, provider_name):
         # Special handling for Qwen models
         elif 'qwen' in model_components['family'].lower():
             if provider_name.lower() == 'cerebras':
-                # Cerebras supports Qwen 3 32B
-                if '3' in str(model_components['version']) and '32' in str(model_components['size_b']):
-                    return "qwen-3-32b"
-                else:
-                    return "SKIP_PROVIDER"
+                # Allow larger Qwen 3 variants (e.g., 235B); try as-is and let call_cerebras_api handle aliases
+                return model_name
             elif provider_name.lower() == 'groq':
                 # Groq supports Qwen 3 32B with different model names for reasoning/non-reasoning
                 if '3' in str(model_components['version']) and '32' in str(model_components['size_b']):
@@ -2986,109 +3399,53 @@ def find_provider_specific_model(model_name, provider_name):
     return model_name
 
 def call_cerebras_api(model, messages):
-    """Call Cerebras API directly with message history."""
-    try:
-        print(f"--- DEBUG: Starting Cerebras API call for model: {model} ---")
-        print(f"--- DEBUG: CEREBRAS_API_KEY exists: {bool(CEREBRAS_API_KEY)} ---")
-        print(f"--- DEBUG: CEREBRAS_PROVIDER_CLASS exists: {bool(CEREBRAS_PROVIDER_CLASS)} ---")
-        
-        if CEREBRAS_PROVIDER_CLASS:
-            # Find the provider-specific model ID
-            cerebras_model = find_provider_specific_model(model, "cerebras")
-            print(f"--- DEBUG: After find_provider_specific_model, cerebras_model: {cerebras_model} ---")
-            
-            if cerebras_model != model:
-                print(f"--- Using Cerebras-specific model ID: {cerebras_model} (for {model}) ---")
-            
-            # Default to a known working model if needed
-            if cerebras_model == "SKIP_PROVIDER" or not cerebras_model:
-                print(f"--- Model {model} not supported by Cerebras, using default model ---")
-                cerebras_model = "llama3.1-8b"
-            
-            # For Cerebras, don't add cerebras/ prefix - use the model name directly
-            final_model_name = cerebras_model
-            if cerebras_model.startswith("cerebras/"):
-                final_model_name = cerebras_model.replace("cerebras/", "")
-            
-            print(f"--- Calling Cerebras API with model: {final_model_name} ---")
-            
-            # Handle /no_think functionality for Qwen 3 32B
-            final_messages = messages.copy()
-            if "qwen-3-32b" in final_model_name.lower():
-                # Check if the model name indicates non-reasoning mode
-                display_name = MODEL_DISPLAY_NAME_MAP.get(model, model)
-                if "(Reasoning)" not in display_name and "reasoning" not in model.lower():
-                    # Non-reasoning mode requested - append /no_think to the last user message
-                    if final_messages and final_messages[-1]["role"] == "user":
-                        final_messages[-1]["content"] += " /no_think"
-                        print("--- Using Qwen 3 32B in non-reasoning mode (/no_think) ---")
-                else:
-                    print("--- Using Qwen 3 32B in reasoning mode (default) ---")
-            
-            # Try direct API call without g4f
-            try:
-                import requests
-                import json
-                
-                print("--- DEBUG: Attempting direct API call to Cerebras ---")
-                headers = {
-                    "Authorization": f"Bearer {CEREBRAS_API_KEY}",
-                    "Content-Type": "application/json"
-                }
-                
-                # Get max tokens for this specific model
-                model_max_tokens = get_max_tokens_for_model(final_model_name)
-                
-                data = {
-                    "model": final_model_name,
-                    "messages": final_messages,
-                    "max_tokens": model_max_tokens
-                }
-                
-                print(f"--- DEBUG: Cerebras API request data: {json.dumps(data)} ---")
-                
-                response = requests.post(
-                    "https://api.cerebras.ai/v1/chat/completions",
-                    headers=headers,
-                    json=data,
-                    timeout=60
-                )
-                
-                print(f"--- DEBUG: Cerebras API response status: {response.status_code} ---")
-                
-                if response.status_code == 200:
-                    result = response.json()
-                    if result and "choices" in result and len(result["choices"]) > 0:
-                        content = result["choices"][0].get("message", {}).get("content", "")
-                        if content:
-                            print("--- DEBUG: Direct Cerebras API call successful ---")
-                            return content.strip()
-                else:
-                    print(f"--- DEBUG: Cerebras API error response: {response.text} ---")
-            
-            except Exception as direct_api_error:
-                print(f"--- DEBUG: Direct Cerebras API error: {direct_api_error}, falling back to g4f ---")
-            
-            # Fallback to g4f
-            print("--- DEBUG: Falling back to g4f for Cerebras API call ---")
-            response = ChatCompletion.create(
-                model=final_model_name,
-                messages=final_messages,
-                provider=CEREBRAS_PROVIDER_CLASS,
-                api_key=CEREBRAS_API_KEY,
-                max_tokens=get_max_tokens_for_model(final_model_name)
-            )
-            print(f"--- DEBUG: g4f Cerebras response: {bool(response)} ---")
-            return response.strip() if response and response.strip() else None
-        else:
-            print("--- DEBUG: CEREBRAS_PROVIDER_CLASS is None, skipping Cerebras API call ---")
-            return None
-    except Exception as e:
-        print(f"--- Cerebras API error: {e} ---")
-        print(f"--- DEBUG: Exception type: {type(e).__name__} ---")
-        import traceback
-        print(f"--- DEBUG: Traceback: {traceback.format_exc()} ---")
+    """
+    Calls the Cerebras API directly with proper error handling.
+    """
+    if not CEREBRAS_API_KEY:
+        print("--- Cerebras API key not found ---")
         return None
+
+    api_url = "https://api.cerebras.ai/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {CEREBRAS_API_KEY}",
+        "Content-Type": "application/json"
+    }
+
+    # Ensure the model is in the correct format
+    # The user-facing name might be different from the API name
+    cerebras_model_id = PROVIDER_MODEL_MAP.get(model, {}).get('cerebras', model)
+
+    payload = {
+        "model": cerebras_model_id,
+        "messages": messages,
+        "stream": False
+    }
+
+    try:
+        print(f"--- Calling Cerebras API with model: {cerebras_model_id} ---")
+        response = requests.post(api_url, headers=headers, json=payload, timeout=180)
+        response.raise_for_status()  # Raise an exception for bad status codes (4xx or 5xx)
+
+        try:
+            json_response = response.json()
+            if 'choices' in json_response and json_response['choices']:
+                content = json_response['choices'][0]['message']['content']
+                print("--- Cerebras API call successful ---")
+                return content
+            else:
+                print(f"--- Cerebras API response missing 'choices': {json_response} ---")
+                return None
+        except json.JSONDecodeError:
+            print(f"--- Failed to decode Cerebras JSON response: {response.text} ---")
+            return None
+
+    except requests.exceptions.HTTPError as http_err:
+        print(f"--- Cerebras API HTTP error: {http_err} - {response.text} ---")
+    except requests.exceptions.RequestException as req_err:
+        print(f"--- Cerebras API request failed: {req_err} ---")
+    
+    return None
 
 def call_groq_api(model, messages):
     """Call Groq API directly with message history."""
